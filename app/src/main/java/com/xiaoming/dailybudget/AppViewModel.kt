@@ -13,6 +13,8 @@ import com.xiaoming.dailybudget.data.TransactionEntity
 import com.xiaoming.dailybudget.data.WishEntity
 import com.xiaoming.dailybudget.logic.BudgetCalculator
 import com.xiaoming.dailybudget.logic.PiggyBank
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -49,10 +51,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val savings: StateFlow<List<SavingEntity>> = savingDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * 「今天」这个日期本身也是一份状态。
+     *
+     * 光靠数据库变化驱动计算是不够的：App 一直开着跨过零点，
+     * 没有任何数据变化，界面就会一直停在昨天。这里每分钟对一次表，
+     * 日期一变，所有依赖它的汇总自动重算。
+     */
+    private val todayFlow = MutableStateFlow(LocalDate.now())
+
+    init {
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000)
+                val now = LocalDate.now()
+                if (now != todayFlow.value) todayFlow.value = now
+            }
+        }
+    }
+
     /** 汇总结果：今日预算、今日已花、结转、总剩余 */
     val summary: StateFlow<BudgetCalculator.Summary> =
-        combine(transactions, rules) { txs, rs ->
-            BudgetCalculator.calculate(LocalDate.now(), txs, rs)
+        combine(transactions, rules, todayFlow) { txs, rs, today ->
+            BudgetCalculator.calculate(today, txs, rs)
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
@@ -60,12 +81,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
 
     /**
-     * 本月的统计（整月口径）：本月预算合计、本月已花、本月结余。
-     * 只用于日历/月视图那种「看整月」的场景。
+     * 本月的统计（整月口径），只用于日历/月视图那种「看整月」的场景。
      */
     val monthStat: StateFlow<BudgetCalculator.MonthStat> =
-        combine(transactions, rules) { txs, rs ->
-            BudgetCalculator.monthStat(YearMonth.now(), txs, rs)
+        combine(transactions, rules, todayFlow) { txs, rs, today ->
+            BudgetCalculator.monthStat(YearMonth.from(today), txs, rs)
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
@@ -73,15 +93,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
 
     /**
-     * 「本月 1 号至今」的统计 —— 首页存钱罐、心愿单的「本月可花」用它。
-     *
-     * 为什么不用 [monthStat]？整月口径会把本月还没到的日子的预算也算进来，
-     * 月初看存钱罐就会显示成「一整个月的钱」，跟手上真正能动的钱对不上。
-     * 只算到今天是唯一说得通的：钱是按天到账的。
+     * 「本月 1 号至今」的统计，留给需要按月对照的场景。
      */
     val monthToDateStat: StateFlow<BudgetCalculator.MonthStat> =
-        combine(transactions, rules) { txs, rs ->
-            val today = LocalDate.now()
+        combine(transactions, rules, todayFlow) { txs, rs, today ->
             BudgetCalculator.monthToDateStat(today, txs, rs)
         }.stateIn(
             viewModelScope,
@@ -90,12 +105,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
 
     /**
-     * 本月 1 号到今天的存钱罐 —— 首页那张卡显示它，心愿单的「本月至今」也用它。
-     * 公式：本月预算结余 + 本月攒的钱。
+     * 本月 1 号到今天的存钱罐。
      */
     val piggyMonth: StateFlow<PiggyBank.Stat> =
-        combine(transactions, rules, savings) { txs, rs, sv ->
-            PiggyBank.monthToDate(LocalDate.now(), txs, rs, sv)
+        combine(transactions, rules, savings, todayFlow) { txs, rs, sv, today ->
+            PiggyBank.monthToDate(today, txs, rs, sv)
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
@@ -103,11 +117,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
 
     /**
-     * 从记账第一天到今天的存钱罐 —— 心愿单的「总存钱罐」用它。
+     * 从记账第一天到今天的总存钱罐 —— 首页和心愿单都用这个。
+     * 攒钱是跨月的事，只有总口径才不会让钱在月初消失。
      */
     val piggyTotal: StateFlow<PiggyBank.Stat> =
-        combine(transactions, rules, savings) { txs, rs, sv ->
-            PiggyBank.total(LocalDate.now(), txs, rs, sv)
+        combine(transactions, rules, savings, todayFlow) { txs, rs, sv, today ->
+            PiggyBank.total(today, txs, rs, sv)
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
@@ -134,6 +149,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { savingDao.delete(item) }
     }
 
+    /** 撤销删除：把刚才删掉的那条重新插回去（id 会变，内容不变） */
+    fun restoreSaving(item: SavingEntity) {
+        viewModelScope.launch { savingDao.insert(item.copy(id = 0)) }
+    }
+
     /** 记一笔支出 */
     fun addExpense(date: LocalDate, amountCents: Long, category: String, note: String) {
         viewModelScope.launch {
@@ -151,6 +171,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteTransaction(item: TransactionEntity) {
         viewModelScope.launch { transactionDao.delete(item) }
+    }
+
+    /**
+     * 撤销删除：把刚才删掉的那条重新插回去。
+     * id 会变（自增主键），但日期、金额、分类、备注原样保留。
+     * 心愿关联的那笔支出不走这里 —— 它的 id 被 wish 表引用着，重插会破坏关联。
+     */
+    fun restoreTransaction(item: TransactionEntity) {
+        viewModelScope.launch { transactionDao.insert(item.copy(id = 0)) }
+    }
+
+    /** 改一笔已记下的支出；日期变了也能一并挪动 */
+    fun updateExpense(item: TransactionEntity) {
+        if (item.amountCents <= 0L) return
+        viewModelScope.launch {
+            transactionDao.update(item.copy(note = item.note.trim()))
+        }
+    }
+
+    /** 改一笔攒钱；日期、方式、金额都能调 */
+    fun updateSaving(item: SavingEntity) {
+        val trimmed = item.source.trim()
+        if (trimmed.isEmpty() || item.amountCents <= 0L) return
+        viewModelScope.launch {
+            savingDao.update(item.copy(source = trimmed))
+        }
     }
 
     /** 改默认日预算：从今天起生效，过去的日期仍按当时的预算算 */
@@ -182,9 +228,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 取消某个星期几的预算，那天回到「跟随默认」 */
+    fun clearWeekdayBudget(weekday: Int) {
+        viewModelScope.launch { budgetRuleDao.deleteWeekdayRules(weekday) }
+    }
+
     /** 只给某一天单独设预算：优先级最高，只影响那一天 */
     fun setDateBudget(date: LocalDate, amountCents: Long) {
         viewModelScope.launch {
+            // 同一天设第二次时，先清掉旧值，否则列表里会并排出现两条同一日期
+            budgetRuleDao.deleteDateRules(date.toString())
             budgetRuleDao.insert(
                 BudgetRuleEntity(
                     type = TYPE_DATE,
@@ -220,11 +273,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 实现心愿：往账本里记一笔「心愿」支出 → 存钱罐自动减少。
+     * 实现心愿：往账本里记一笔支出（标记为「不计入日结余」）→ 存钱罐自动减少。
      *
-     * 为什么走记账而不是单独扣一个数字？
-     * 这样账本只有一套：明细里能看到「为了这个东西花了多少」，
-     * 首页、月视图、存钱罐都会同步变，不会出现两套账对不上的情况。
+     * 为什么标记 excludedFromDaily？
+     * 心愿是拿存钱罐里跨月攒下的钱买的。如果按普通支出处理，它会整笔压在今天，
+     * 今日结余瞬间变成 −899，用户明明买得起却看到一片红。
+     * 所以这笔钱只从存钱罐里扣，不进日结余、不进「本月已花」，但在明细里看得到。
      */
     fun achieveWish(item: WishEntity, from: String) {
         if (item.achieved) return
@@ -236,7 +290,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     amountCents = item.priceCents,
                     category = "心愿",
                     note = item.name,
-                    createdAt = now
+                    createdAt = now,
+                    excludedFromDaily = true
                 )
             )
             wishDao.update(

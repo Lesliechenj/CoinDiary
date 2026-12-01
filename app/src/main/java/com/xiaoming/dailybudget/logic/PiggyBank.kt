@@ -43,31 +43,49 @@ object PiggyBank {
     }
 
     /**
-     * 一个存钱罐的三个来源。
-     * 拆成三个数而不是只留一个总数，是为了界面上能说清「这钱哪来的」。
+     * 一个存钱罐的四个来源。
+     * 拆成几个数而不是只留一个总数，是为了界面上能说清「这钱哪来的、去哪了」。
      */
     data class Stat(
         /** 这段时间分到的预算 */
         val budgetCents: Long,
-        /** 这段时间花掉的 */
+        /** 这段时间花掉的（日常消费，不含心愿） */
         val spentCents: Long,
-        /** 这段时间攒进去的 */
-        val savedCents: Long
+        /** 这段时间攒进去的（预算之外多出来的钱） */
+        val savedCents: Long,
+        /** 这段时间实现心愿花掉的（从存钱罐出，不占日预算） */
+        val wishSpentCents: Long = 0L
     ) {
         /** 预算结余：预算 − 已花，超支时为负 */
         val budgetBalanceCents: Long get() = budgetCents - spentCents
 
-        /** 存钱罐总额：预算结余 + 攒的钱 */
-        val totalCents: Long get() = budgetBalanceCents + savedCents
+        /** 存钱罐总额：预算结余 + 额外攒的 − 心愿花掉的 */
+        val totalCents: Long get() = budgetBalanceCents + savedCents - wishSpentCents
 
         /** 攒过钱没有（界面上决定要不要多显示一行「其中攒了」） */
         val hasSaving: Boolean get() = savedCents != 0L
+
+        /** 实现过心愿没有 */
+        val hasWish: Boolean get() = wishSpentCents != 0L
     }
 
+    /** 某段时间内实现心愿花掉的钱，含首尾两天 */
+    private fun wishSpentBetween(
+        transactions: List<TransactionEntity>,
+        from: LocalDate,
+        until: LocalDate
+    ): Long = transactions
+        .filter { it.excludedFromDaily }
+        .filter { item ->
+            val date = runCatching { LocalDate.parse(item.date) }.getOrNull() ?: return@filter false
+            !date.isBefore(from) && !date.isAfter(until)
+        }
+        .sumOf { it.amountCents }
+
     /**
-     * 本月 1 号到今天的存钱罐 —— 首页那张卡显示的就是它。
+     * 本月 1 号到今天的存钱罐。
      *
-     * 用「至今」而不是「整月」：钱是按天到账的，本月还没到的日子不该提前算进来。
+     * 首页已经改成看总存钱罐了，这个口径留给「本月自己攒了多少」的对照场景。
      */
     fun monthToDate(
         today: LocalDate,
@@ -76,18 +94,21 @@ object PiggyBank {
         savings: List<SavingEntity>
     ): Stat {
         val month = BudgetCalculator.monthToDateStat(today, transactions, rules)
+        val firstDay = YearMonth.from(today).atDay(1)
         return Stat(
             budgetCents = month.budgetCents,
             spentCents = month.spentCents,
-            savedCents = savedBetween(savings, YearMonth.from(today).atDay(1), today)
+            savedCents = savedBetween(savings, firstDay, today),
+            wishSpentCents = wishSpentBetween(transactions, firstDay, today)
         )
     }
 
     /**
-     * 从记账第一天到今天的存钱罐 —— 心愿单的「总存钱罐」用它。
+     * 从记账第一天到今天的存钱罐 —— 首页那张卡和心愿单都用它。
      *
-     * 起始日由 [BudgetCalculator.calculate] 决定（第一笔支出或第一天设的预算），
-     * 攒钱记录不参与起点的判断：攒的钱是纯加法，跟预算从哪天开始算没有关系。
+     * 为什么首页用总口径而不是本月？
+     * 「攒钱」这件事本来就是跨月的：10 月攒下的 200，不会因为翻到 11 月就消失。
+     * 用「本月」会让用户月初打开 App 发现钱全没了，那是 bug 不是功能。
      */
     fun total(
         today: LocalDate,
@@ -99,7 +120,8 @@ object PiggyBank {
         return Stat(
             budgetCents = summary.totalBudgetCents,
             spentCents = summary.totalSpentCents,
-            savedCents = savedBetween(savings, null, today)
+            savedCents = savedBetween(savings, null, today),
+            wishSpentCents = summary.wishSpentCents
         )
     }
 }

@@ -38,32 +38,31 @@ import java.time.LocalDate
  * 记账是回头看，心愿单是往前看 ——「照这个攒法，什么时候能买得起」。
  * 它把存钱罐从一个抽象数字，变成一件具体的、正在靠近的东西。
  *
- * @param piggyMonth     本月 1 号到今天的存钱罐（预算结余 + 攒的钱）
- * @param monthThroughDay 统计到本月的第几天，用于把口径写清楚
- * @param piggyTotal     从记账第一天到今天的存钱罐
+ * 比较基准只有一个：**总存钱罐**。
+ * 以前还提供「本月至今」，但同一件东西按两个口径算出两个结论，
+ * 用户只会困惑「到底够不够」。能不能买，看的是手上能动用的全部钱。
+ *
+ * @param piggyTotal 从记账第一天到今天的存钱罐（预算结余 + 额外攒的 − 心愿花掉的）
+ * @param startDate  记账起始日，用来把口径写清楚
  */
 @Composable
 fun WishScreen(
     wishes: List<WishEntity>,
-    piggyMonth: PiggyBank.Stat,
-    monthThroughDay: Int,
     piggyTotal: PiggyBank.Stat,
     startDate: LocalDate,
+    showAddDialog: Boolean,
+    onShowAddDialog: (Boolean) -> Unit,
     onAdd: (name: String, priceCents: Long) -> Unit,
     onAchieve: (WishEntity, String) -> Unit,
     onUndo: (WishEntity) -> Unit,
     onDelete: (WishEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // 比较基准：本月至今 还是 总存钱罐
-    var source by rememberSaveable { mutableStateOf(WishEntity.FROM_MONTH) }
-    var showAddDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<WishEntity?>(null) }
     // 钱不够却想买时，先弹一次确认
     var pendingAchieve by remember { mutableStateOf<WishEntity?>(null) }
 
-    val fromMonth = source == WishEntity.FROM_MONTH
-    val availableCents = if (fromMonth) piggyMonth.totalCents else piggyTotal.totalCents
+    val availableCents = piggyTotal.totalCents
 
     val pending = wishes.count { !it.achieved }
     val achieved = wishes.count { it.achieved }
@@ -86,41 +85,28 @@ fun WishScreen(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SourceTab(
-                        label = "本月至今",
-                        amountCents = piggyMonth.totalCents,
-                        selected = fromMonth,
-                        modifier = Modifier.weight(1f),
-                        onClick = { source = WishEntity.FROM_MONTH }
-                    )
-                    SourceTab(
-                        label = "总存钱罐",
-                        amountCents = piggyTotal.totalCents,
-                        selected = !fromMonth,
-                        modifier = Modifier.weight(1f),
-                        onClick = { source = WishEntity.FROM_TOTAL }
-                    )
-                }
+                MoneyText(
+                    text = centsToPlainYuan(piggyTotal.totalCents),
+                    fontSize = 30.sp,
+                    color = if (piggyTotal.totalCents < 0L) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                )
                 Spacer(Modifier.height(10.dp))
                 DashedDivider()
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = if (fromMonth) {
-                        val span = if (monthThroughDay == 1) "本月 1 日" else "本月 1–${monthThroughDay} 日"
-                        buildString {
-                            append("$span：预算 ${centsToPlainYuan(piggyMonth.budgetCents)}")
-                            append(" − 已花 ${centsToPlainYuan(piggyMonth.spentCents)}")
-                            if (piggyMonth.hasSaving) {
-                                append("\n其中自己攒了 ${centsToPlainYuan(piggyMonth.savedCents)}")
-                            }
+                    text = buildString {
+                        append("${startDate.toChineseDate()}起，预算 ")
+                        append("${centsToPlainYuan(piggyTotal.budgetCents)}")
+                        append(" − 已花 ${centsToPlainYuan(piggyTotal.spentCents)}")
+                        if (piggyTotal.hasSaving) {
+                            append("\n另有额外攒的 ${centsToPlainYuan(piggyTotal.savedCents)}")
                         }
-                    } else {
-                        buildString {
-                            append("${startDate.toChineseDate()}起，所有日子攒下来的")
-                            if (piggyTotal.hasSaving) {
-                                append("\n其中自己攒了 ${centsToPlainYuan(piggyTotal.savedCents)}")
-                            }
+                        if (piggyTotal.hasWish) {
+                            append("\n已实现心愿花掉 ${centsToPlainYuan(piggyTotal.wishSpentCents)}")
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -143,7 +129,7 @@ fun WishScreen(
                     SectionLabel("还没实现 $pending 件 · 已实现 $achieved 件")
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { showAddDialog = true }) {
+                TextButton(onClick = { onShowAddDialog(true) }) {
                     Text("＋ 添加心愿", fontSize = 13.sp)
                 }
             }
@@ -158,7 +144,7 @@ fun WishScreen(
                     availableCents = availableCents,
                     onAchieve = {
                         if (WishLogic.canAfford(wish.priceCents, availableCents)) {
-                            onAchieve(wish, source)
+                            onAchieve(wish, WishEntity.FROM_TOTAL)
                         } else {
                             pendingAchieve = wish
                         }
@@ -172,10 +158,10 @@ fun WishScreen(
 
     if (showAddDialog) {
         WishAddDialog(
-            onDismiss = { showAddDialog = false },
+            onDismiss = { onShowAddDialog(false) },
             onConfirm = { name, priceCents ->
                 onAdd(name, priceCents)
-                showAddDialog = false
+                onShowAddDialog(false)
             }
         )
     }
@@ -197,7 +183,7 @@ fun WishScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    onAchieve(wish, source)
+                    onAchieve(wish, WishEntity.FROM_TOTAL)
                     pendingAchieve = null
                 }) { Text("仍要实现") }
             },
@@ -219,49 +205,6 @@ fun WishScreen(
                 onDelete(wish)
                 pendingDelete = null
             }
-        )
-    }
-}
-
-/**
- * 比较基准的切换块：选中时墨底纸字，未选中时纸底墨字。
- * 两个块里的金额是同一个东西的两种口径，所以并排放在一起。
- */
-@Composable
-private fun SourceTab(
-    label: String,
-    amountCents: Long,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    val bg = if (selected) scheme.onSurface else Color.Transparent
-    val fg = if (selected) scheme.surface else scheme.onSurface
-    val fgSoft = if (selected) scheme.surface.copy(alpha = 0.75f) else scheme.onSurfaceVariant
-    val line = if (selected) scheme.onSurface else scheme.outlineVariant
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(bg)
-            .border(1.dp, line, RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp)
-    ) {
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            letterSpacing = 0.7.sp,
-            fontWeight = FontWeight.Medium,
-            color = fgSoft
-        )
-        Spacer(Modifier.height(4.dp))
-        MoneyText(
-            text = centsToPlainYuan(amountCents),
-            fontSize = 16.sp,
-            color = fg,
-            weight = FontWeight.SemiBold
         )
     }
 }
@@ -316,7 +259,7 @@ private fun WishCard(
             // 结论：够 / 不够 / 已实现
             when {
                 wish.achieved -> Text(
-                    text = "已实现 · 已计入支出",
+                    text = "已实现 · 从存钱罐扣",
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.secondary
                 )

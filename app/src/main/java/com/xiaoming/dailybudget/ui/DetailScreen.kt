@@ -45,6 +45,8 @@ fun DetailScreen(
     savings: List<SavingEntity>,
     onDelete: (TransactionEntity) -> Unit,
     onDeleteSaving: (SavingEntity) -> Unit,
+    onEdit: (TransactionEntity) -> Unit,
+    onEditSaving: (SavingEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -69,13 +71,22 @@ fun DetailScreen(
             if (transactions.isEmpty()) {
                 EmptyHint("还没有记录，先回首页记一笔")
             } else {
-                ExpenseList(transactions, rules, onDelete = { pendingDelete = it })
+                ExpenseList(
+                    transactions = transactions,
+                    rules = rules,
+                    onDelete = { pendingDelete = it },
+                    onEdit = onEdit
+                )
             }
         } else {
             if (savings.isEmpty()) {
                 EmptyHint("还没攒过钱，点首页存钱罐的「攒一笔」")
             } else {
-                SavingList(savings, onDelete = { pendingDeleteSaving = it })
+                SavingList(
+                    savings = savings,
+                    onDelete = { pendingDeleteSaving = it },
+                    onEdit = onEditSaving
+                )
             }
         }
     }
@@ -108,10 +119,13 @@ fun DetailScreen(
 private fun ExpenseList(
     transactions: List<TransactionEntity>,
     rules: List<BudgetRuleEntity>,
-    onDelete: (TransactionEntity) -> Unit
+    onDelete: (TransactionEntity) -> Unit,
+    onEdit: (TransactionEntity) -> Unit
 ) {
     // 数据已按日期倒序，groupBy 会保持这个顺序
     val grouped = transactions.groupBy { it.date }
+    // 和汇总口径保持一致：账本起点之前的日子不兜底，起点之后没有规则的日子按最早默认预算算
+    val floor = remember(transactions, rules) { BudgetCalculator.startOf(transactions, rules) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -119,8 +133,10 @@ private fun ExpenseList(
     ) {
         grouped.forEach { (dateText, list) ->
             val date = runCatching { LocalDate.parse(dateText) }.getOrNull()
-            val budget = date?.let { BudgetCalculator.budgetForDay(it, rules) } ?: 0L
-            val spent = list.sumOf { it.amountCents }
+            val budget = date?.let { BudgetCalculator.budgetForDay(it, rules, floorDate = floor) } ?: 0L
+            // 心愿扣款不参与当天的「花」与结余，单独列一行
+            val spent = list.filter { !it.excludedFromDaily }.sumOf { it.amountCents }
+            val wishSpent = list.filter { it.excludedFromDaily }.sumOf { it.amountCents }
             val balance = budget - spent
 
             item(key = "header-$dateText") {
@@ -148,13 +164,25 @@ private fun ExpenseList(
                             }
                         )
                     }
+                    if (wishSpent > 0L) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "心愿 ${centsToPlainYuan(wishSpent)} · 从存钱罐扣",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     DashedDivider()
                 }
             }
 
             items(list, key = { it.id }) { item ->
-                TransactionRow(item = item, onDelete = { onDelete(item) })
+                TransactionRow(
+                    item = item,
+                    onDelete = { onDelete(item) },
+                    onClick = { onEdit(item) }
+                )
             }
         }
     }
@@ -164,7 +192,8 @@ private fun ExpenseList(
 @Composable
 private fun SavingList(
     savings: List<SavingEntity>,
-    onDelete: (SavingEntity) -> Unit
+    onDelete: (SavingEntity) -> Unit,
+    onEdit: (SavingEntity) -> Unit
 ) {
     val total = savings.sumOf { it.amountCents }
 
@@ -190,20 +219,25 @@ private fun SavingList(
             }
         }
         items(savings, key = { it.id }) { item ->
-            SavingRow(item = item, onDelete = { onDelete(item) })
+            SavingRow(
+                item = item,
+                onDelete = { onDelete(item) },
+                onClick = { onEdit(item) }
+            )
         }
     }
 }
 
 /** 一笔攒钱：色点 + 方式 + 日期 …… +金额 + 删除 */
 @Composable
-private fun SavingRow(item: SavingEntity, onDelete: () -> Unit) {
+private fun SavingRow(item: SavingEntity, onDelete: () -> Unit, onClick: () -> Unit) {
     val lineColor = MaterialTheme.colorScheme.outlineVariant
     val date = runCatching { LocalDate.parse(item.date) }.getOrNull()
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
             .drawBehind {
                 drawLine(
                     color = lineColor,

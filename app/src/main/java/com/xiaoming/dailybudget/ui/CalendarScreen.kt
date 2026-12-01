@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoming.dailybudget.data.BudgetRuleEntity
+import com.xiaoming.dailybudget.data.SavingEntity
 import com.xiaoming.dailybudget.data.TransactionEntity
 import com.xiaoming.dailybudget.logic.BudgetCalculator
 import com.xiaoming.dailybudget.util.centsToCompactYuan
@@ -54,7 +55,9 @@ import java.time.YearMonth
 fun CalendarScreen(
     transactions: List<TransactionEntity>,
     rules: List<BudgetRuleEntity>,
+    savings: List<SavingEntity>,
     onDelete: (TransactionEntity) -> Unit,
+    onEdit: (TransactionEntity) -> Unit,
     onAddForDate: (LocalDate) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -76,6 +79,10 @@ fun CalendarScreen(
     }
     val selectedTransactions = remember(selectedKey, transactions) {
         transactions.filter { it.date == selectedKey }
+    }
+    // 这天攒了多少钱 —— 攒钱不进日结余，但用户在日历上翻到某天时应该看得到
+    val selectedSavings = remember(selectedKey, savings) {
+        savings.filter { it.date == selectedKey }
     }
 
     var pendingDelete by remember { mutableStateOf<TransactionEntity?>(null) }
@@ -132,6 +139,15 @@ fun CalendarScreen(
                         } else {
                             MaterialTheme.colorScheme.secondary
                         }
+                    )
+                }
+
+                if (monthStat.wishSpentCents > 0L) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "另有实现心愿花掉 ${centsToPlainYuan(monthStat.wishSpentCents)}，从存钱罐扣",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
                     )
                 }
 
@@ -194,7 +210,11 @@ fun CalendarScreen(
             } else {
                 val dayStat = monthStat.days.getOrNull(selectedDate.dayOfMonth - 1)
                 val budget = dayStat?.budgetCents ?: 0L
-                val spent = selectedTransactions.sumOf { it.amountCents }
+                // 心愿扣款不占当天预算，单独算
+                val spent = selectedTransactions.filter { !it.excludedFromDaily }
+                    .sumOf { it.amountCents }
+                val wishSpent = selectedTransactions.filter { it.excludedFromDaily }
+                    .sumOf { it.amountCents }
                 val balance = budget - spent
 
                 TicketCard {
@@ -215,7 +235,6 @@ fun CalendarScreen(
                         Spacer(Modifier.weight(1f))
                         SectionLabel("${selectedTransactions.size} 笔")
                     }
-
                     Spacer(Modifier.height(12.dp))
 
                     Row(Modifier.fillMaxWidth()) {
@@ -241,10 +260,19 @@ fun CalendarScreen(
                         )
                     }
 
+                    if (wishSpent > 0L) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "心愿 ${centsToPlainYuan(wishSpent)} · 从存钱罐扣，不占当天预算",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+
                     Spacer(Modifier.height(10.dp))
                     DashedDivider()
 
-                    if (selectedTransactions.isEmpty()) {
+                    if (selectedTransactions.isEmpty() && selectedSavings.isEmpty()) {
                         Text(
                             text = "这天没有消费记录",
                             style = MaterialTheme.typography.bodySmall,
@@ -255,8 +283,37 @@ fun CalendarScreen(
                         selectedTransactions.forEach { item ->
                             TransactionRow(
                                 item = item,
-                                onDelete = { pendingDelete = item }
+                                onDelete = { pendingDelete = item },
+                                onClick = { onEdit(item) }
                             )
+                        }
+                        // 这天攒的钱：绿色加号，跟支出区分开
+                        selectedSavings.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondary)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "攒了 · ${item.source}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MoneyText(
+                                    text = "+" + centsToPlainYuan(item.amountCents),
+                                    fontSize = 15.sp,
+                                    weight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         }
                     }
 

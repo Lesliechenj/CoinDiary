@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,18 +35,21 @@ import kotlin.math.abs
  * 首页。整个页面只回答一个问题：今天还能花多少。
  * 所以最大的字只留给那个数字，其余信息按票据分栏排在下面。
  *
- * @param piggyMonth 本月 1 号到今天的存钱罐（预算结余 + 攒的钱）。
- *                   注意不是整月 —— 钱按天到账，未来的日子还没到，不该提前算进来。
+ * @param piggyTotal 从记账第一天到今天的存钱罐（预算结余 + 额外攒的 − 心愿花掉的）。
+ *                   用总口径而不是本月 —— 攒钱是跨月的事，钱不该在月初消失。
  * @param onAddSaving 点「攒一笔」时通知外面打开弹窗
+ * @param onOpenBudget 还没设预算时，点「去设置」跳到预算页
  */
 @Composable
 fun HomeScreen(
     summary: BudgetCalculator.Summary,
-    piggyMonth: PiggyBank.Stat,
+    piggyTotal: PiggyBank.Stat,
     rules: List<BudgetRuleEntity>,
     todayTransactions: List<TransactionEntity>,
     onDelete: (TransactionEntity) -> Unit,
+    onEdit: (TransactionEntity) -> Unit,
     onAddSaving: () -> Unit,
+    onOpenBudget: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
@@ -59,8 +63,10 @@ fun HomeScreen(
         MaterialTheme.colorScheme.onSurface
     }
 
-    val ratio = if (summary.todayBudgetCents <= 0L) {
-        1f
+    // 没设预算时不能画成「全满」—— 那看起来像已经超支了
+    val noBudget = summary.todayBudgetCents <= 0L
+    val ratio = if (noBudget) {
+        0f
     } else {
         (summary.todaySpentCents.toFloat() / summary.todayBudgetCents).coerceIn(0f, 1f)
     }
@@ -107,61 +113,78 @@ fun HomeScreen(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = sourceText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(16.dp))
-                DashedDivider()
-                Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    MiniStat(
-                        label = "今日预算",
-                        value = centsToPlainYuan(summary.todayBudgetCents),
-                        modifier = Modifier.weight(1f)
+                if (noBudget) {
+                    // 第一次用 App 的人，这里必须给一条明确的下一步
+                    Text(
+                        text = "还没设置日预算",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    MiniStat(
-                        label = "今日已花",
-                        value = centsToPlainYuan(summary.todaySpentCents),
-                        modifier = Modifier.weight(1f)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenBudget,
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("去设置每天能花多少", fontSize = 13.sp)
+                    }
+                } else {
+                    Text(
+                        text = sourceText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    MiniStat(
-                        label = "之前结余",
-                        value = centsToPlainYuan(summary.carriedInCents),
-                        modifier = Modifier.weight(1f),
-                        valueColor = if (summary.carriedInCents < 0L) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.secondary
-                        }
+                    Spacer(Modifier.height(16.dp))
+                    DashedDivider()
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        MiniStat(
+                            label = "今日预算",
+                            value = centsToPlainYuan(summary.todayBudgetCents),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniStat(
+                            label = "今日已花",
+                            value = centsToPlainYuan(summary.todaySpentCents),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniStat(
+                            label = "之前结余",
+                            value = centsToPlainYuan(summary.carriedInCents),
+                            modifier = Modifier.weight(1f),
+                            valueColor = if (summary.carriedInCents < 0L) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    TicksBar(
+                        ratio = ratio,
+                        active = if (ratio >= 1f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                 }
-                Spacer(Modifier.height(14.dp))
-                TicksBar(
-                    ratio = ratio,
-                    active = if (ratio >= 1f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                )
             }
         }
 
-        // ---------- 存钱罐（本月至今 + 攒的钱） ----------
+        // ---------- 存钱罐（总口径） ----------
         item {
             TicketCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("存钱罐 · 本月至今")
+                    SectionLabel("存钱罐")
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = monthRangeText(today),
+                        text = "自 ${summary.startDate.toChineseDate()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(Modifier.height(8.dp))
                 MoneyText(
-                    text = centsToPlainYuan(piggyMonth.totalCents),
+                    text = centsToPlainYuan(piggyTotal.totalCents),
                     fontSize = 28.sp,
-                    color = if (piggyMonth.totalCents < 0L) {
+                    color = if (piggyTotal.totalCents < 0L) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.secondary
@@ -171,17 +194,25 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "本月预算 ${centsToPlainYuan(piggyMonth.budgetCents)}" +
-                                " − 已花 ${centsToPlainYuan(piggyMonth.spentCents)}",
+                            text = "预算 ${centsToPlainYuan(piggyTotal.budgetCents)}" +
+                                " − 已花 ${centsToPlainYuan(piggyTotal.spentCents)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (piggyMonth.hasSaving) {
+                        if (piggyTotal.hasSaving) {
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "其中自己攒了 ${centsToPlainYuan(piggyMonth.savedCents)}",
+                                text = "另有额外攒的 ${centsToPlainYuan(piggyTotal.savedCents)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        if (piggyTotal.hasWish) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "已实现心愿花掉 ${centsToPlainYuan(piggyTotal.wishSpentCents)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -196,9 +227,9 @@ fun HomeScreen(
                     SectionLabel("近 7 天结余")
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = if (piggyMonth.totalCents < 0L) "超支" else "有结余",
+                        text = if (piggyTotal.totalCents < 0L) "超支" else "有结余",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (piggyMonth.totalCents < 0L) {
+                        color = if (piggyTotal.totalCents < 0L) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.secondary
@@ -229,7 +260,11 @@ fun HomeScreen(
             item { EmptyHint("今天还没记账，点右下角「记一笔」") }
         } else {
             items(todayTransactions, key = { it.id }) { item ->
-                TransactionRow(item = item, onDelete = { pendingDelete = item })
+                TransactionRow(
+                    item = item,
+                    onDelete = { pendingDelete = item },
+                    onClick = { onEdit(item) }
+                )
             }
         }
     }
@@ -245,14 +280,6 @@ fun HomeScreen(
         )
     }
 }
-
-/** 存钱罐右上角的小字：本月 1 号到今天，提醒这个数字的时间范围 */
-private fun monthRangeText(today: LocalDate): String =
-    if (today.dayOfMonth == 1) {
-        "${today.monthValue} 月 1 日"
-    } else {
-        "${today.monthValue} 月 1–${today.dayOfMonth} 日"
-    }
 
 /** 存钱罐卡里的小按钮：细描边、无填充，跟票据的分栏线一个语气 */
 @Composable

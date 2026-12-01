@@ -12,10 +12,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.xiaoming.dailybudget.data.TransactionEntity
 import com.xiaoming.dailybudget.ui.theme.AppMono
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.xiaoming.dailybudget.util.centsToPlainYuan
+import com.xiaoming.dailybudget.util.sanitizeAmount
 import com.xiaoming.dailybudget.util.toChineseDate
 import com.xiaoming.dailybudget.util.yuanTextToCents
 import java.time.Instant
@@ -27,18 +30,27 @@ private val CATEGORIES = listOf("餐饮", "交通", "购物", "娱乐", "居家"
 
 /**
  * 「记一笔」弹窗：金额、日期、分类、备注。
+ *
+ * @param initial 传了就是改一笔已有记录，所有字段自动回填
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddTransactionDialog(
     onDismiss: () -> Unit,
     onConfirm: (date: LocalDate, amountCents: Long, category: String, note: String) -> Unit,
-    initialDate: LocalDate = LocalDate.now()
+    initialDate: LocalDate = LocalDate.now(),
+    initial: TransactionEntity? = null
 ) {
-    var amountText by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(CATEGORIES.first()) }
-    var date by remember { mutableStateOf(initialDate) }
+    var amountText by remember {
+        mutableStateOf(initial?.let { centsToPlainYuan(it.amountCents) } ?: "")
+    }
+    var note by remember { mutableStateOf(initial?.note ?: "") }
+    var category by remember { mutableStateOf(initial?.category ?: CATEGORIES.first()) }
+    var date by remember {
+        mutableStateOf(
+            initial?.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: initialDate
+        )
+    }
     var showDatePicker by remember { mutableStateOf(false) }
 
     val cents = yuanTextToCents(amountText)
@@ -47,7 +59,12 @@ fun AddTransactionDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(8.dp),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("记一笔", style = MaterialTheme.typography.titleLarge) },
+        title = {
+            Text(
+                if (initial == null) "记一笔" else "改一笔",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -57,7 +74,7 @@ fun AddTransactionDialog(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { input ->
-                        amountText = input.filter { it.isDigit() || it == '.' }
+                        amountText = sanitizeAmount(input)
                     },
                     label = { Text("金额（元）") },
                     singleLine = true,
@@ -124,7 +141,7 @@ fun AddTransactionDialog(
             TextButton(
                 onClick = { cents?.let { onConfirm(date, it, category, note) } },
                 enabled = cents != null && cents > 0L
-            ) { Text("保存") }
+            ) { Text(if (initial == null) "保存" else "保存修改") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

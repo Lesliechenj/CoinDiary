@@ -36,6 +36,26 @@ fun yuanTextToCents(text: String): Long? {
     return Math.round(value * 100)
 }
 
+/**
+ * 边输边整理金额文本：只留数字和一个小数点，小数最多两位。
+ *
+ * 以前可以直接敲出 "1.2.3"，按钮变灰也不说为什么，用户只会觉得 App 坏了。
+ * 干脆不让这种字符进得来。
+ */
+fun sanitizeAmount(input: String): String {
+    val cleaned = input.filter { it.isDigit() || it == '.' }
+    val firstDot = cleaned.indexOf('.')
+    if (firstDot < 0) return cleaned.take(9)
+
+    val intPart = cleaned.substring(0, firstDot).take(9)
+    val decimals = cleaned.substring(firstDot + 1).filter { it.isDigit() }.take(2)
+    return if (intPart.isEmpty()) {
+        "0.$decimals"
+    } else {
+        "$intPart.$decimals"
+    }
+}
+
 /** 星期几的中文名，1=周一 ... 7=周日 */
 fun weekdayText(weekday: Int): String = when (weekday) {
     1 -> "周一"

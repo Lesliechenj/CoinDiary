@@ -2,6 +2,7 @@ package com.xiaoming.dailybudget.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaoming.dailybudget.data.TransactionEntity
 import com.xiaoming.dailybudget.util.centsToPlainYuan
+import com.xiaoming.dailybudget.util.sanitizeAmount
 import com.xiaoming.dailybudget.util.yuanTextToCents
 
 /**
@@ -126,6 +128,9 @@ fun AmountInputDialog(
     title: String,
     subtitle: String? = null,
     initialYuan: String = "",
+    /** 传了就在左下角多一个「恢复默认」之类的操作，用于取消周几预算 */
+    clearLabel: String? = null,
+    onClear: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit
 ) {
@@ -150,13 +155,22 @@ fun AmountInputDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { input ->
-                        text = input.filter { it.isDigit() || it == '.' }
+                        text = sanitizeAmount(input)
                     },
                     label = { Text("金额（元）") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = AppMono),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
+                if (clearLabel != null && onClear != null) {
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(
+                        onClick = onClear,
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(clearLabel, fontSize = 13.sp)
+                    }
+                }
             }
         },
         confirmButton = {
@@ -197,16 +211,23 @@ fun DeleteConfirmDialog(
 /**
  * 一条支出记录，做成小票里的一行：
  * 分类色点 + 名称备注 ... 金额（右对齐）+ 细小的删除按钮。
+ *
+ * @param onClick 传了就代表整行可点（点开编辑）。记账记错是常事，
+ *                以前只能删了重填，现在点一下就改。
  */
 @Composable
 fun TransactionRow(
     item: TransactionEntity,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onClick: (() -> Unit)? = null
 ) {
     val lineColor = MaterialTheme.colorScheme.outlineVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+            )
             .drawBehind {
                 drawLine(
                     color = lineColor,
@@ -227,7 +248,18 @@ fun TransactionRow(
         )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(text = item.category, style = MaterialTheme.typography.bodyLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = item.category, style = MaterialTheme.typography.bodyLarge)
+                // 心愿扣款不从当天预算里扣，行内标一下，免得用户以为数字算错了
+                if (item.excludedFromDaily) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "从存钱罐扣",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
             if (item.note.isNotBlank()) {
                 Text(
                     text = item.note,
@@ -240,7 +272,12 @@ fun TransactionRow(
         MoneyText(
             text = "-" + centsToPlainYuan(item.amountCents),
             fontSize = 15.sp,
-            weight = FontWeight.SemiBold
+            weight = FontWeight.SemiBold,
+            color = if (item.excludedFromDaily) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
         )
         IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
             Icon(

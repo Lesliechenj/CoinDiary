@@ -17,6 +17,10 @@ interface TransactionDao {
     @Insert
     suspend fun insertReturningId(item: TransactionEntity): Long
 
+    /** 改一笔已经记下的支出（记错金额、分类、日期都靠它） */
+    @Update
+    suspend fun update(item: TransactionEntity)
+
     @Delete
     suspend fun delete(item: TransactionEntity)
 
@@ -40,6 +44,14 @@ interface BudgetRuleDao {
 
     @Query("SELECT * FROM budget_rules")
     fun observeAll(): Flow<List<BudgetRuleEntity>>
+
+    /** 取消某个星期几的预算，回到「跟随默认」 */
+    @Query("DELETE FROM budget_rules WHERE type = 'weekday' AND weekday = :weekday")
+    suspend fun deleteWeekdayRules(weekday: Int)
+
+    /** 删掉某一天已有的单独预算（重新设置时先清旧值，避免同一天堆两条） */
+    @Query("DELETE FROM budget_rules WHERE type = 'date' AND specificDate = :date")
+    suspend fun deleteDateRules(date: String)
 }
 
 @Dao
@@ -47,6 +59,10 @@ interface SavingDao {
 
     @Insert
     suspend fun insert(item: SavingEntity)
+
+    /** 改一笔攒钱记录（金额写错、日期记错都靠它） */
+    @Update
+    suspend fun update(item: SavingEntity)
 
     @Delete
     suspend fun delete(item: SavingEntity)

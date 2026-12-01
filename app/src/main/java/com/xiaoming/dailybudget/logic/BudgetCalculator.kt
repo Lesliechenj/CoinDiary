@@ -42,14 +42,16 @@ object BudgetCalculator {
         val startDate: LocalDate,
         /** 今天分到的预算 */
         val todayBudgetCents: Long,
-        /** 今天已花 */
+        /** 今天已花（不含心愿扣款） */
         val todaySpentCents: Long,
         /** 昨天为止结转下来的余额（可正可负） */
         val carriedInCents: Long,
         /** 总剩余预算 */
         val totalRemainingCents: Long,
         /** 按天统计，日期倒序（最近的在前面） */
-        val days: List<DayStat>
+        val days: List<DayStat>,
+        /** 心愿扣款合计：这部分钱从存钱罐出，不占日预算 */
+        val wishSpentCents: Long = 0L
     ) {
         /**
          * 今天这一天自己的结余：今日预算 − 今日已花。
@@ -63,15 +65,38 @@ object BudgetCalculator {
         /** 起始日到今天一共分到多少预算（不含攒钱） */
         val totalBudgetCents: Long get() = days.sumOf { it.budgetCents }
 
-        /** 起始日到今天一共花掉多少（不含攒钱） */
+        /** 起始日到今天一共花掉多少（不含攒钱、不含心愿扣款） */
         val totalSpentCents: Long get() = days.sumOf { it.spentCents }
     }
 
     /**
-     * 算出某一天的有效预算。
-     * 注意：如果这天没设任何预算，返回 0。
+     * 账本从哪一天开始算。
+     *
+     * 取「第一笔支出」和「第一条默认预算」中较早的那个：
+     * 只记了账没设预算，也要从那天算起；只设了预算没记账，同样从那天算起。
      */
-    fun budgetForDay(date: LocalDate, rules: List<BudgetRuleEntity>): Long {
+    fun startOf(transactions: List<TransactionEntity>, rules: List<BudgetRuleEntity>): LocalDate? {
+        val firstTxDate = transactions.minByOrNull { it.date }?.date
+        val firstRuleDate = rules
+            .filter { it.type == TYPE_DEFAULT }
+            .minByOrNull { it.effectiveDate }
+            ?.effectiveDate
+        return listOfNotNull(firstTxDate, firstRuleDate)
+            .minOrNull()
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    }
+
+    /**
+     * 算出某一天的有效预算。如果这天没设任何预算，返回 0。
+     *
+     * @param floorDate 账本起点。早于起点的日子不参与兜底，避免翻到几个月前
+     *                  看到一整月「凭空多出来的预算」。
+     */
+    fun budgetForDay(
+        date: LocalDate,
+        rules: List<BudgetRuleEntity>,
+        floorDate: LocalDate? = null
+    ): Long {
         val key = date.toString()
 
         // 1. 专门指定这一天的预算，优先级最高
@@ -86,8 +111,18 @@ object BudgetCalculator {
             ?.let { return it.amountCents }
 
         // 3. 兜底：默认日预算（同样取生效日期最晚的那条）
-        return rules.filter { it.type == TYPE_DEFAULT && it.effectiveDate <= key }
+        rules.filter { it.type == TYPE_DEFAULT && it.effectiveDate <= key }
             .maxWithOrNull(compareBy({ it.effectiveDate }, { it.createdAt }))
+            ?.let { return it.amountCents }
+
+        // 4. 这一天落在所有预算规则生效之前。
+        //    典型场景：今天才第一次设预算，却顺手补记了前几天的账。
+        //    如果不兜底，那几天预算全是 0，用户一装 App 就背上几十上百的负结余。
+        //    这里用最早的那条默认预算补上：只是给「本来没有规则的日子」一个说法，
+        //    不会改动任何已经生效过的历史预算。
+        if (floorDate == null || date.isBefore(floorDate)) return 0L
+        return rules.filter { it.type == TYPE_DEFAULT }
+            .minWithOrNull(compareBy({ it.effectiveDate }, { it.createdAt }))
             ?.amountCents ?: 0L
     }
 
@@ -101,21 +136,17 @@ object BudgetCalculator {
         transactions: List<TransactionEntity>,
         rules: List<BudgetRuleEntity>
     ): Summary {
-        // 按天汇总支出
-        val spentByDate: Map<String, Long> = transactions
+        // 按天汇总：日常支出参与日结余，心愿扣款不参与（它只从存钱罐里扣）
+        val dailyTx = transactions.filter { !it.excludedFromDaily }
+        val spentByDate: Map<String, Long> = dailyTx
             .groupBy { it.date }
             .mapValues { (_, list) -> list.sumOf { it.amountCents } }
 
-        val firstTxDate = transactions.minByOrNull { it.date }?.date
-        val firstRuleDate = rules
-            .filter { it.type == TYPE_DEFAULT }
-            .minByOrNull { it.effectiveDate }
-            ?.effectiveDate
+        val wishSpentCents = transactions
+            .filter { it.excludedFromDaily && it.date <= today.toString() }
+            .sumOf { it.amountCents }
 
-        var start: LocalDate = listOfNotNull(firstTxDate, firstRuleDate)
-            .minOrNull()
-            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-            ?: today
+        var start: LocalDate = startOf(transactions, rules) ?: today
         if (start.isAfter(today)) start = today
 
         var carried = 0L
@@ -123,7 +154,7 @@ object BudgetCalculator {
 
         var cursor = start
         while (!cursor.isAfter(today)) {
-            val budget = budgetForDay(cursor, rules)
+            val budget = budgetForDay(cursor, rules, floorDate = start)
             val spent = spentByDate[cursor.toString()] ?: 0L
             days.add(DayStat(cursor, budget, spent))
             // 今天还包含在「剩余」里由调用方处理，之前的全部滚进 carried
@@ -132,7 +163,7 @@ object BudgetCalculator {
         }
 
         val todaySpent = spentByDate[today.toString()] ?: 0L
-        val todayBudget = budgetForDay(today, rules)
+        val todayBudget = budgetForDay(today, rules, floorDate = start)
 
         return Summary(
             startDate = start,
@@ -140,7 +171,8 @@ object BudgetCalculator {
             todaySpentCents = todaySpent,
             carriedInCents = carried,
             totalRemainingCents = carried + todayBudget - todaySpent,
-            days = days.asReversed()
+            days = days.asReversed(),
+            wishSpentCents = wishSpentCents
         )
     }
 
@@ -151,10 +183,12 @@ object BudgetCalculator {
         val days: List<DayStat>,
         /** 这段时间分到的预算合计 */
         val budgetCents: Long,
-        /** 这段时间花掉的合计 */
+        /** 这段时间花掉的合计（不含心愿扣款） */
         val spentCents: Long,
         /** 有消费的天数（没花钱的日子不计入日均） */
-        val activeDays: Int
+        val activeDays: Int,
+        /** 这个月实现心愿花掉的钱（从存钱罐出，不算日常已花） */
+        val wishSpentCents: Long = 0L
     ) {
         /** 这段时间的结余：只算本月自己的预算与支出，不含上月结转 */
         val balanceCents: Long get() = budgetCents - spentCents
@@ -190,10 +224,15 @@ object BudgetCalculator {
     ): MonthStat {
         val keyPrefix = yearMonth.toString() // 形如 2026-10
 
-        val spentByDate: Map<String, Long> = transactions
-            .filter { it.date.startsWith(keyPrefix) }
+        val monthTx = transactions.filter { it.date.startsWith(keyPrefix) }
+        // 日常支出与心愿扣款分开算：前者进日历格子，后者只在月度汇总里单列
+        val spentByDate: Map<String, Long> = monthTx
+            .filter { !it.excludedFromDaily }
             .groupBy { it.date }
             .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+        val wishSpentCents = monthTx
+            .filter { it.excludedFromDaily }
+            .sumOf { it.amountCents }
 
         // until 落在别的月份时：比这个月早 → 一天都不算；比这个月晚 → 等于整月
         val lastDay = when {
@@ -203,11 +242,12 @@ object BudgetCalculator {
             else -> minOf(until.dayOfMonth, yearMonth.lengthOfMonth())
         }
 
+        val floor = startOf(transactions, rules)
         val days = (1..lastDay).map { day ->
             val date = yearMonth.atDay(day)
             DayStat(
                 date = date,
-                budgetCents = budgetForDay(date, rules),
+                budgetCents = budgetForDay(date, rules, floorDate = floor),
                 spentCents = spentByDate[date.toString()] ?: 0L
             )
         }
@@ -217,7 +257,8 @@ object BudgetCalculator {
             days = days,
             budgetCents = days.sumOf { it.budgetCents },
             spentCents = days.sumOf { it.spentCents },
-            activeDays = days.count { it.spentCents > 0L }
+            activeDays = days.count { it.spentCents > 0L },
+            wishSpentCents = wishSpentCents
         )
     }
 
@@ -235,14 +276,14 @@ object BudgetCalculator {
         rules: List<BudgetRuleEntity>
     ): MonthStat = monthStat(YearMonth.from(today), transactions, rules, until = today)
 
-    /** 某个月的分类合计，金额从高到低 */
+    /** 某个月的分类合计，金额从高到低（只算日常支出，心愿扣款另计） */
     fun monthCategoryTotals(
         yearMonth: YearMonth,
         transactions: List<TransactionEntity>
     ): List<Pair<String, Long>> {
         val keyPrefix = yearMonth.toString()
         return transactions
-            .filter { it.date.startsWith(keyPrefix) }
+            .filter { it.date.startsWith(keyPrefix) && !it.excludedFromDaily }
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amountCents } }
             .toList()

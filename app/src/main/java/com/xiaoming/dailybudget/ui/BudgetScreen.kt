@@ -33,6 +33,7 @@ fun BudgetScreen(
     rules: List<BudgetRuleEntity>,
     onSetDefault: (Long) -> Unit,
     onSetWeekday: (Int, Long) -> Unit,
+    onClearWeekday: (Int) -> Unit,
     onSetDate: (LocalDate, Long) -> Unit,
     onDeleteRule: (BudgetRuleEntity) -> Unit,
     modifier: Modifier = Modifier
@@ -238,6 +239,14 @@ fun BudgetScreen(
             subtitle = "从今天起，每个${weekdayText(weekday)}都按这个金额算",
             initialYuan = weekdayAmount(rules, weekday, todayKey)
                 ?.let { centsToPlainYuan(it) } ?: "",
+            // 设过了才有「取消」这一说；没设过时点它没有意义
+            clearLabel = if (weekdayAmount(rules, weekday, todayKey) != null) "取消，改为跟随默认" else null,
+            onClear = {
+                if (weekdayAmount(rules, weekday, todayKey) != null) {
+                    onClearWeekday(weekday)
+                    editingWeekday = null
+                }
+            },
             onDismiss = { editingWeekday = null },
             onConfirm = { cents ->
                 onSetWeekday(weekday, cents)

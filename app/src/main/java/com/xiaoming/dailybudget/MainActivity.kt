@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.xiaoming.dailybudget.data.SavingEntity
+import com.xiaoming.dailybudget.data.TransactionEntity
 import com.xiaoming.dailybudget.ui.AddSavingDialog
 import com.xiaoming.dailybudget.ui.AddTransactionDialog
 import com.xiaoming.dailybudget.ui.BudgetScreen
@@ -32,6 +34,7 @@ import com.xiaoming.dailybudget.ui.HomeScreen
 import com.xiaoming.dailybudget.ui.WishScreen
 import com.xiaoming.dailybudget.ui.theme.DailyBudgetTheme
 import com.xiaoming.dailybudget.util.toChineseDate
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
@@ -53,13 +56,15 @@ private val TAB_TITLES = listOf("碎银集", "月视图", "心愿单", "明细",
 /** 预算页不需要「记一笔」按钮，其他页都要 */
 private const val TAB_BUDGET = 4
 
+/** 心愿页的按钮是「加心愿」，不是「记一笔」 */
+private const val TAB_WISH = 2
+
 @Composable
 private fun AppRoot() {
     val viewModel: AppViewModel = viewModel()
 
     val summary by viewModel.summary.collectAsStateWithLifecycle()
-    // 首页存钱罐和心愿单都看「本月 1 号至今」的存钱罐（预算结余 + 攒的钱），不是整月
-    val piggyMonth by viewModel.piggyMonth.collectAsStateWithLifecycle()
+    // 存钱罐统一用总口径：从记账第一天累计，钱不会在月初凭空消失
     val piggyTotal by viewModel.piggyTotal.collectAsStateWithLifecycle()
     val transactions by viewModel.transactions.collectAsStateWithLifecycle()
     val rules by viewModel.rules.collectAsStateWithLifecycle()
@@ -70,12 +75,60 @@ private fun AppRoot() {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     // 攒钱弹窗单独一个，跟「记一笔」不共用：一个花钱一个存钱，别让人看错
     var showSavingDialog by rememberSaveable { mutableStateOf(false) }
+    var showWishDialog by rememberSaveable { mutableStateOf(false) }
     // 记一笔时预填的日期（日历页点某天补记），null 表示今天
     var addDateKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // 正在编辑的记录；null 表示这次是新增
+    var editingTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var editingSaving by remember { mutableStateOf<SavingEntity?>(null) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     val todayKey = LocalDate.now().toString()
     val todayTransactions = remember(transactions, todayKey) {
         transactions.filter { it.date == todayKey }
+    }
+
+    // 删除立刻执行，同时给一次「撤销」的机会 —— 记账 App 最怕手滑
+    fun deleteTransaction(item: TransactionEntity) {
+        viewModel.deleteTransaction(item)
+        // 心愿关联的那笔支出没有撤销：它的 id 被心愿表引用着，重插会打断关联
+        if (item.excludedFromDaily) return
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "已删除 1 笔记录",
+                actionLabel = "撤销"
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.restoreTransaction(item)
+            }
+        }
+    }
+
+    fun deleteSaving(item: SavingEntity) {
+        viewModel.deleteSaving(item)
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "已删除 1 笔攒钱",
+                actionLabel = "撤销"
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.restoreSaving(item)
+            }
+        }
+    }
+
+    fun openAddFor(date: LocalDate?) {
+        editingTx = null
+        addDateKey = date?.toString()
+        showAddDialog = true
+    }
+
+    fun openEdit(item: TransactionEntity) {
+        editingTx = item
+        addDateKey = null
+        showAddDialog = true
     }
 
     Scaffold(
@@ -89,18 +142,29 @@ private fun AppRoot() {
         bottomBar = {
             AppBottomBar(selected = tab, onSelect = { tab = it })
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (tab != TAB_BUDGET) {
+                val wishMode = tab == TAB_WISH
                 ExtendedFloatingActionButton(
                     onClick = {
-                        addDateKey = null
-                        showAddDialog = true
+                        if (wishMode) {
+                            showWishDialog = true
+                        } else {
+                            openAddFor(null)
+                        }
                     },
                     shape = RoundedCornerShape(6.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("记一笔", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                    text = {
+                        Text(
+                            text = if (wishMode) "加心愿" else "记一笔",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 )
             }
         }
@@ -113,27 +177,31 @@ private fun AppRoot() {
             when (tab) {
                 0 -> HomeScreen(
                     summary = summary,
-                    piggyMonth = piggyMonth,
+                    piggyTotal = piggyTotal,
                     rules = rules,
                     todayTransactions = todayTransactions,
-                    onDelete = viewModel::deleteTransaction,
-                    onAddSaving = { showSavingDialog = true }
+                    onDelete = ::deleteTransaction,
+                    onEdit = ::openEdit,
+                    onAddSaving = {
+                        editingSaving = null
+                        showSavingDialog = true
+                    },
+                    onOpenBudget = { tab = TAB_BUDGET }
                 )
                 1 -> CalendarScreen(
                     transactions = transactions,
                     rules = rules,
-                    onDelete = viewModel::deleteTransaction,
-                    onAddForDate = { date ->
-                        addDateKey = date.toString()
-                        showAddDialog = true
-                    }
+                    savings = savings,
+                    onDelete = ::deleteTransaction,
+                    onEdit = ::openEdit,
+                    onAddForDate = { date -> openAddFor(date) }
                 )
                 2 -> WishScreen(
                     wishes = wishes,
-                    piggyMonth = piggyMonth,
-                    monthThroughDay = LocalDate.now().dayOfMonth,
                     piggyTotal = piggyTotal,
                     startDate = summary.startDate,
+                    showAddDialog = showWishDialog,
+                    onShowAddDialog = { showWishDialog = it },
                     onAdd = viewModel::addWish,
                     onAchieve = viewModel::achieveWish,
                     onUndo = viewModel::undoWish,
@@ -143,13 +211,19 @@ private fun AppRoot() {
                     transactions = transactions,
                     rules = rules,
                     savings = savings,
-                    onDelete = viewModel::deleteTransaction,
-                    onDeleteSaving = viewModel::deleteSaving
+                    onDelete = ::deleteTransaction,
+                    onDeleteSaving = ::deleteSaving,
+                    onEdit = ::openEdit,
+                    onEditSaving = { item ->
+                        editingSaving = item
+                        showSavingDialog = true
+                    }
                 )
                 else -> BudgetScreen(
                     rules = rules,
                     onSetDefault = viewModel::setDefaultBudget,
                     onSetWeekday = viewModel::setWeekdayBudget,
+                    onClearWeekday = viewModel::clearWeekdayBudget,
                     onSetDate = viewModel::setDateBudget,
                     onDeleteRule = viewModel::deleteRule
                 )
@@ -159,27 +233,54 @@ private fun AppRoot() {
 
     if (showSavingDialog) {
         AddSavingDialog(
-            onDismiss = { showSavingDialog = false },
-            onConfirm = { source, amountCents ->
-                viewModel.addSaving(source, amountCents)
+            initial = editingSaving,
+            onDismiss = {
                 showSavingDialog = false
+                editingSaving = null
+            },
+            onConfirm = { source, amountCents, date ->
+                val target = editingSaving
+                if (target == null) {
+                    viewModel.addSaving(source, amountCents, date)
+                } else {
+                    viewModel.updateSaving(
+                        target.copy(source = source, amountCents = amountCents, date = date.toString())
+                    )
+                }
+                showSavingDialog = false
+                editingSaving = null
             }
         )
     }
 
     if (showAddDialog) {
         AddTransactionDialog(
+            initial = editingTx,
             initialDate = addDateKey
                 ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
                 ?: LocalDate.now(),
             onDismiss = {
                 showAddDialog = false
                 addDateKey = null
+                editingTx = null
             },
             onConfirm = { date, amountCents, category, note ->
-                viewModel.addExpense(date, amountCents, category, note)
+                val target = editingTx
+                if (target == null) {
+                    viewModel.addExpense(date, amountCents, category, note)
+                } else {
+                    viewModel.updateExpense(
+                        target.copy(
+                            date = date.toString(),
+                            amountCents = amountCents,
+                            category = category,
+                            note = note
+                        )
+                    )
+                }
                 showAddDialog = false
                 addDateKey = null
+                editingTx = null
             }
         )
     }
